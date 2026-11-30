@@ -271,6 +271,9 @@ local L_EN = {
     ["Kein Rezept mit Gewinn gefunden.\n\n|cffaaaaaaAm Auktionshaus 'AH scannen' klicken\noder 'Nur Profit' ausschalten.|r"] = "No profitable recipe found.\n\n|cffaaaaaaClick 'Scan AH' at the auction house\nor turn off 'Profit only'.|r",
     [" (nicht gelernt)|r"] = " (not learned)|r",
     ["|cffffaa33Preis fehlt|r"] = "|cffffaa33price missing|r",
+    ["|cff888888Skill unbekannt|r"] = "|cff888888Skill unknown|r",
+    ["|cffffd100Skill-Modus|r   \194\183   %d Rezepte angezeigt"] = "|cffffd100Leveling mode|r   \194\183   %d recipes shown",
+    ["Rezepte nach Nettokosten pro Skillpunkt.\nSprich mit einem Trainer, um verfuegbare Rezepte zu sehen."] = "Recipes ranked by net cost per skill point.\nTalk to a trainer to see recipes you can learn.",
     ["|cffffaa33%d Preis fehlt|r"] = "|cffffaa33%d price missing|r",
     ["|cffffaa33%d Preise fehlen|r"] = "|cffffaa33%d prices missing|r",
     ["|cff888888Queue leer - Rezepte anklicken, um sie einzuplanen.|r"] = "|cff888888Queue empty - click recipes to queue them.|r",
@@ -283,7 +286,7 @@ local activeLocale = (ns.locale == "deDE") and L_DE or L_EN
 ns.L = setmetatable({}, { __index = function(_, k) return activeLocale[k] or k end })
 local L = ns.L
 
--- Version aus der TOC. Der Packager ersetzt dort @project-version@ durch den
+-- Version aus der TOC. Der Packager ersetzt dort v1.8.0 durch den
 -- Git-Tag; im Entwicklungsordner steht noch der Platzhalter -> "dev".
 do
     local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata

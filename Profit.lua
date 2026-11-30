@@ -25,7 +25,7 @@ local MAX_DEPTH = 3
 local SHOPPING_LIST_NAME = "ForeverProfit"
 
 -- Pro Durchlauf neu aufgebaut (Preise koennen sich jederzeit aendern).
-local memo, producers
+local memo, producers, skillRanks
 
 local function cutFactor()
     local db = ns.Config and ns.Config.db
@@ -54,12 +54,33 @@ end
 function Profit.Begin()
     memo = {}
     buildProducers()
+    skillRanks = {}
+    for _, profession in ipairs(ns.Professions.professions or {}) do
+        skillRanks[profession.id] = profession.skillLevel
+    end
     if ns.Prices.BeginPass then ns.Prices.BeginPass() end
 end
 
 -- Skill-Chance je Farbe (Naeherung): orange immer, gelb meistens, gruen selten.
 local SKILL_CHANCE = { [0] = 1.0, [1] = 0.6, [2] = 0.25 }
 Profit.SKILL_CHANCE = SKILL_CHANCE
+local BAND_DIFFICULTY = { orange = 0, yellow = 1, green = 2, gray = 3 }
+
+local function skillDifficulty(recipe)
+    if recipe.learned ~= false then return recipe.difficulty end
+    local rank = skillRanks[recipe.skillLine]
+    if not rank or rank <= 0 then return nil end
+    local grayAt = recipe.grayAt and recipe.grayAt > 0 and recipe.grayAt or nil
+    if grayAt and rank >= grayAt then return BAND_DIFFICULTY.gray end
+
+    -- Use ForeverArtisan's installed recipe data when available. The client
+    -- reports a default orange for most unlearned recipes.
+    local artisan = _G.ForeverArtisan
+    if artisan and type(artisan.BandColor) == "function" then
+        local color = artisan.BandColor({ id = recipe.recipeID, grayAt = grayAt }, rank)
+        return BAND_DIFFICULTY[color]
+    end
+end
 
 local STALE_DAYS = 3      -- Preis aelter -> "veraltet"
 local SPIKE_FACTOR = 1.5  -- aktueller Preis > 1.5x Median -> "auffaellig hoch"
@@ -158,7 +179,8 @@ function Profit.Evaluate(recipe)
 
     -- Skill-Kosten: was kostet ein erwarteter Skillpunkt (Kosten minus Verkauf)?
     local skillCost
-    local chance = recipe.difficulty and SKILL_CHANCE[recipe.difficulty]
+    local difficulty = skillDifficulty(recipe)
+    local chance = SKILL_CHANCE[difficulty]
     if chance and unknown == 0 then
         local net = cost - (outPrice and revenue or 0)
         skillCost = net / chance
@@ -178,6 +200,7 @@ function Profit.Evaluate(recipe)
         stale     = stale,
         spike     = spike,
         skillCost = skillCost,
+        difficulty = difficulty,
     }
 end
 
@@ -192,22 +215,33 @@ function Profit.All()
     local queue = db and db.queue or {}
     local rows, hidden = {}, 0
 
-    -- Skill-Modus: gelernte Rezepte, die noch Skill geben, billigste zuerst.
+    -- Trainer availability is independent of the recipe's reported difficulty.
     if db and db.mode == "skill" then
+        local trainable = not onlyLearned and ns.Professions.TrainableRecipes() or {}
         for _, r in ipairs(ns.Professions.recipes or {}) do
             local d = r.difficulty
-            if r.learned ~= false and d and SKILL_CHANCE[d] then
-                rows[#rows + 1] = Profit.Evaluate(r)
-            else
-                hidden = hidden + 1
+            local trainerRecipes = trainable[r.profession]
+            local preview = r.learned == false and trainerRecipes and trainerRecipes[r.name]
+            if preview or (r.learned ~= false and SKILL_CHANCE[d]) then
+                local entry = Profit.Evaluate(r)
+                if entry.difficulty ~= BAND_DIFFICULTY.gray then
+                    rows[#rows + 1] = entry
+                end
             end
         end
+        hidden = #(ns.Professions.recipes or {}) - #rows
         table.sort(rows, function(a, b)
             if (a.skillCost ~= nil) ~= (b.skillCost ~= nil) then return a.skillCost ~= nil end
-            if a.skillCost and b.skillCost and a.skillCost ~= b.skillCost then
-                return a.skillCost < b.skillCost
+            if a.skillCost and a.skillCost ~= b.skillCost then return a.skillCost < b.skillCost end
+            local aUnlearned = a.recipe.learned == false
+            local bUnlearned = b.recipe.learned == false
+            if aUnlearned ~= bUnlearned then return not aUnlearned end
+            if aUnlearned and not a.skillCost then
+                if a.complete ~= b.complete then return a.complete end
+                if a.complete and a.profit ~= b.profit then return a.profit > b.profit end
             end
-            return (a.recipe.difficulty or 9) < (b.recipe.difficulty or 9)
+            if a.difficulty ~= b.difficulty then return (a.difficulty or 9) < (b.difficulty or 9) end
+            return a.recipe.name < b.recipe.name
         end)
         return rows, hidden
     end

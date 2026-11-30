@@ -250,6 +250,7 @@ local function readRecipe(recipeID, skillLineID, professionName)
         -- Skill-Farbe: 0 orange, 1 gelb, 2 gruen, 3 grau (nil = unbekannt)
         difficulty = tonumber(ns.Value(info.relativeDifficulty, nil)),
         skillUps   = tonumber(ns.Value(info.numSkillUps, nil)),
+        grayAt     = tonumber(ns.Value(info.maxTrivialLevel, nil)),
         output     = parseOutput(outData, sch),
         reagents   = parseReagents(sch),
     }
@@ -291,6 +292,52 @@ local function charCache()
     ForeverProfitDB.chars = ForeverProfitDB.chars or {}
     ForeverProfitDB.chars[key] = ForeverProfitDB.chars[key] or {}
     return ForeverProfitDB.chars[key]
+end
+
+-- Only the trainer can confirm that an unlearned recipe is available.
+function Professions.TrainableRecipes()
+    local c = charCache()
+    return c and c.trainableRecipes or {}
+end
+
+local TRAINER_STATUSES = { available = true, unavailable = true, used = true }
+local TRAINER_INTERACTION = Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType.Trainer or 7
+
+local function readTrainerRecipes()
+    local ok, count = ns.Call(GetNumTrainerServices)
+    count = ns.Value(count, nil)
+    if not ok or type(count) ~= "number" or count == 0 then return end
+    local c = charCache()
+    if not c then return end
+    c.trainableRecipes = c.trainableRecipes or {}
+
+    local changed = false
+    for i = 1, count do
+        local okInfo, name, status, legacyStatus = ns.Call(GetTrainerServiceInfo, i)
+        local okSkill, skill = ns.Call(GetTrainerServiceSkillReq, i)
+        name, skill = ns.Value(name, nil), ns.Value(skill, nil)
+        -- Forever returns the service status second. Older clients return the rank there.
+        status = ns.Value(status, nil)
+        local category = TRAINER_STATUSES[status] and status or ns.Value(legacyStatus, nil)
+        if okInfo and okSkill and type(name) == "string" and type(skill) == "string" and skill ~= "" then
+            local recipes = c.trainableRecipes[skill]
+            if category == "available" then
+                if not recipes then
+                    recipes = {}
+                    c.trainableRecipes[skill] = recipes
+                end
+                if not recipes[name] then
+                    recipes[name] = true
+                    changed = true
+                end
+            elseif recipes and recipes[name] and (category == "unavailable" or category == "used") then
+                recipes[name] = nil
+                changed = true
+            end
+        end
+    end
+
+    if changed and ns.UI and ns.UI.ScheduleRefresh then ns.UI.ScheduleRefresh() end
 end
 
 local function saveCache()
@@ -578,15 +625,44 @@ end
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 for _, e in ipairs({ "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
-                     "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE" }) do
+                     "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE",
+                     "TRAINER_SHOW", "TRAINER_CLOSED", "TRAINER_UPDATE", "TRAINER_SERVICE_INFO_NAME_UPDATE",
+                     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
     ns.Try(ev.RegisterEvent, ev, e)
 end
 
 local lastAuto = 0
-ev:SetScript("OnEvent", function(self, event)
+local trainerSession
+local function openTrainer()
+    local session = {}
+    trainerSession = session
+    for _, delay in ipairs({0.1, 0.5}) do
+        ns.C_Timer_After(delay, function()
+            if trainerSession == session then readTrainerRecipes() end
+        end)
+    end
+end
+
+ev:SetScript("OnEvent", function(self, event, interactionType)
     if event == "PLAYER_LOGIN" then
         Professions.RestoreCache()
         ns.C_Timer_After(3, function() Professions.ScanAsync(false) end)
+        return
+    end
+    if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
+        if interactionType == TRAINER_INTERACTION then openTrainer() end
+        return
+    elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+        if interactionType == TRAINER_INTERACTION then trainerSession = nil end
+        return
+    elseif event == "TRAINER_SHOW" then
+        openTrainer()
+        return
+    elseif event == "TRAINER_CLOSED" then
+        trainerSession = nil
+        return
+    elseif event == "TRAINER_UPDATE" or event == "TRAINER_SERVICE_INFO_NAME_UPDATE" then
+        if trainerSession then readTrainerRecipes() end
         return
     end
     local now = time()

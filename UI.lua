@@ -31,6 +31,8 @@ local DIFF_NAME = { [0] = L["orange"], [1] = L["gelb"], [2] = L["gruen"], [3] = 
 local profitHead
 
 local frame, scroll, scrollChild, rows
+local evaluated, multi, skillMode = {}, false, false
+local drawRows
 local statusText, footerText, emptyText, searchBox, profitCheck, subCheck, sourceBtn
 local searchText = ""
 local autoOpened = false    -- Fenster wurde vom Berufsfenster geoeffnet
@@ -192,7 +194,7 @@ local function showRowTooltip(self)
     end
 
     -- Skill
-    local d = e.recipe.difficulty
+    local d = e.difficulty
     if d and DIFF_NAME[d] then
         GameTooltip:AddLine(" ")
         local c = DIFF_COLOR[d]
@@ -458,7 +460,7 @@ local function buildSidebar()
     sidebar.skillBtn:SetPoint("LEFT", sidebar.profitBtn, "RIGHT", 4, 0)
     sidebar.skillBtn:SetScript("OnClick", function() setMode("skill") end)
     tooltip(sidebar.skillBtn, L["Skill-Modus"],
-        L["Nur Rezepte, die noch Skill geben (orange/gelb/gruen),\nsortiert nach Kosten pro Skillpunkt.\nVerkaufserloes wird gegengerechnet."])
+        L["Rezepte nach Nettokosten pro Skillpunkt.\nSprich mit einem Trainer, um verfuegbare Rezepte zu sehen."])
 
     sidebar.unlearned = checkbox(sidebar, L["Ungelernte zeigen"], function(self)
         ns.Config.db.onlyLearned = not self:GetChecked()
@@ -834,6 +836,7 @@ local function build()
 
     rows = {}
     for i = 1, ROWS do rows[i] = makeRow(i) end
+    scroll:HookScript("OnVerticalScroll", function() drawRows() end)
 
     emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     emptyText:SetPoint("TOPLEFT", scroll, "TOPLEFT", 10, -40)
@@ -881,7 +884,6 @@ local function build()
         local v = scroll:GetVerticalScroll() + (delta > 0 and -ROW_H or ROW_H)
         local maxScroll = math.max(0, scrollChild:GetHeight() - scroll:GetHeight())
         scroll:SetVerticalScroll(math.min(math.max(v, 0), maxScroll))
-        UI.Refresh()
     end)
 
     buildSidebar()
@@ -918,14 +920,15 @@ function UI.Refresh()
     profitCheck:SetChecked(db.onlyProfit and true or false)
     subCheck:SetChecked(db.useSubCrafts ~= false)
 
-    local evaluated = {}
+    evaluated = {}
     for _, e in ipairs(all) do
         if matchesSearch(e) then evaluated[#evaluated + 1] = e end
     end
 
     -- Mehrere Berufe? Dann Beruf hinter dem Namen anzeigen.
-    local skillMode = db.mode == "skill"
-    local profs, multi = {}, false
+    skillMode = db.mode == "skill"
+    local profs = {}
+    multi = false
     for _, e in ipairs(evaluated) do
         local p = e.recipe.profession or "?"
         profs[p] = true
@@ -941,7 +944,7 @@ function UI.Refresh()
         statusText:SetText(L["|cffffcc00Auktionshaus wird gescannt...|r"])
     elseif skillMode then
         statusText:SetText(string.format(
-            L["|cffffd100Skill-Modus|r   \194\183   %d Rezepte geben noch Skill   \194\183   billigste zuerst"],
+            L["|cffffd100Skill-Modus|r   \194\183   %d Rezepte angezeigt"],
             #evaluated))
     else
         statusText:SetText(string.format(
@@ -963,15 +966,39 @@ function UI.Refresh()
         emptyText:SetText("")
     end
 
-    local offset = math.max(0, math.floor(scroll:GetVerticalScroll() / ROW_H + 0.5))
+    scrollChild:SetHeight(math.max(1, #evaluated * ROW_H))
+    scroll:UpdateScrollChildRect()
+    local maxScroll = math.max(0, scrollChild:GetHeight() - scroll:GetHeight())
+    if scroll:GetVerticalScroll() > maxScroll then scroll:SetVerticalScroll(maxScroll) end
+    drawRows()
+
+    local s = ns.Profit.QueueSummary()
+    if s.crafts == 0 then
+        footerText:SetText(L["|cff888888Queue leer - Rezepte anklicken, um sie einzuplanen.|r"])
+    else
+        local pc = s.profit >= 0 and "|cff44ff44" or "|cffff5555"
+        footerText:SetText(string.format(
+            L["|cffffd100Queue|r %d Crafts   |cff888888Kosten|r %s   |cff888888Verkauf|r %s   |cffffd100Gewinn|r %s%s|r"],
+            s.crafts, coins(s.cost), coins(s.revenue), pc, coins(s.profit)))
+    end
+
+    updateCraftPanel()
+end
+
+drawRows = function()
+    local offset = math.floor(math.max(0, scroll:GetVerticalScroll()) / ROW_H)
 
     for i = 1, ROWS do
         local row = rows[i]
-        local e = evaluated[offset + i]
+        local index = offset + i
+        local e = evaluated[index]
         row.entry = e
         if not e then
             row:Hide()
         else
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * ROW_H))
+            row.stripe:SetColorTexture(1, 1, 1, (index % 2 == 0) and 0.035 or 0)
             row:Show()
             local r = e.recipe
             local out = r.output or {}
@@ -995,7 +1022,7 @@ function UI.Refresh()
             row.name:SetText(name)
 
             -- Punkt nur, wenn das Rezept noch Skill gibt (grau = kein Punkt).
-            local dc = r.difficulty and r.difficulty < 3 and DIFF_COLOR[r.difficulty]
+            local dc = e.difficulty and e.difficulty < 3 and DIFF_COLOR[e.difficulty]
             if dc then
                 row.diff:SetColorTexture(dc[1], dc[2], dc[3], 1)
                 row.diff:Show()
@@ -1018,6 +1045,8 @@ function UI.Refresh()
                 if e.skillCost then
                     local col = e.skillCost <= 0 and "|cff44ff44" or "|cffffffff"
                     row.profit:SetText(col .. coins(e.skillCost) .. "|r")
+                elseif e.difficulty == nil then
+                    row.profit:SetText(L["|cff888888Skill unbekannt|r"])
                 else
                     row.profit:SetText(L["|cffffaa33Preis fehlt|r"])
                 end
@@ -1039,21 +1068,6 @@ function UI.Refresh()
         end
     end
 
-    scrollChild:SetSize(ROW_W, math.max(ROWS * ROW_H, #evaluated * ROW_H))
-    local maxScroll = math.max(0, scrollChild:GetHeight() - scroll:GetHeight())
-    if scroll:GetVerticalScroll() > maxScroll then scroll:SetVerticalScroll(maxScroll) end
-
-    local s = ns.Profit.QueueSummary()
-    if s.crafts == 0 then
-        footerText:SetText(L["|cff888888Queue leer - Rezepte anklicken, um sie einzuplanen.|r"])
-    else
-        local pc = s.profit >= 0 and "|cff44ff44" or "|cffff5555"
-        footerText:SetText(string.format(
-            L["|cffffd100Queue|r %d Crafts   |cff888888Kosten|r %s   |cff888888Verkauf|r %s   |cffffd100Gewinn|r %s%s|r"],
-            s.crafts, coins(s.cost), coins(s.revenue), pc, coins(s.profit)))
-    end
-
-    updateCraftPanel()
 end
 
 --- Mehrere Ausloeser kurz hintereinander (Taschen, Crafts) -> ein Refresh.
